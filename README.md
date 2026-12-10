@@ -49,6 +49,17 @@ oberbaum graph embeddings
 
 It will encode all descriptions from all codes for [all models](oberbaum/models.py) and store them in a table.
 
+### Embedding-only baseline
+
+Maps each code to the WHO code with the most similar title, ignoring the codes themselves. It needs the
+embeddings in the db:
+
+```bash
+oberbaum graph nearest icd-10-cm results/nearest
+```
+
+On Slurm, `sbatch bin/nearest.sh` runs it for every version and model and writes to `$RESULTS_DIR/nearest`.
+
 ## Development
 
 First, install [uv](https://docs.astral.sh/uv/).

@@ -2,7 +2,12 @@ import polars as pl
 from sentence_transformers import SentenceTransformer
 
 from oberbaum.cli import get_graph
-from oberbaum.embeddings import get_embedding_from_titles
+from oberbaum.embeddings import (
+    create_embeddings_table_if_not_exists,
+    get_connection,
+    get_embedding_from_titles,
+    load_embeddings,
+)
 from oberbaum.models import STSModel
 
 
@@ -34,3 +39,40 @@ class TestGetEmbeddingFromTitles:
                     embeddings = result["embeddings"].item()
                     assert embeddings.shape[0] == model_metadata.dimensions
                     assert isinstance(embeddings.dtype, pl.Float64)
+
+
+class TestLoadEmbeddings:
+    def test_it_returns_the_vectors_of_one_version_and_model_keyed_by_code(
+        self, tmp_path
+    ):
+        test_db = str(tmp_path / "test_embeddings.db")
+        con = get_connection(writeable=True, db_name=test_db)
+        create_embeddings_table_if_not_exists(con)
+        con.executemany(
+            "INSERT INTO icd_embeddings (version, icd_code, title, embedding, model) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("icd-10-who", "A925", "Zika virus disease", [1.0, 0.0], "BAAI/bge-m3"),
+                (
+                    "icd-10-who",
+                    "A920",
+                    "Chikungunya virus disease",
+                    [0.0, 1.0],
+                    "BAAI/bge-m3",
+                ),
+                ("icd-10-cm", "A925", "Zika virus disease", [0.5, 0.5], "BAAI/bge-m3"),
+                (
+                    "icd-10-who",
+                    "A925",
+                    "Zika virus disease",
+                    [0.3, 0.3],
+                    "sentence-transformers/LaBSE",
+                ),
+            ],
+        )
+        con.close()
+
+        embeddings = load_embeddings("icd-10-who", "BAAI/bge-m3", db_name=test_db)
+
+        loaded = {code: vector.tolist() for code, vector in embeddings.items()}
+        expected = {"A925": [1.0, 0.0], "A920": [0.0, 1.0]}
+        assert loaded == expected
