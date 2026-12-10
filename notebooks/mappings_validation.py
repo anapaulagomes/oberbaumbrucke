@@ -12,7 +12,31 @@ def _():
     import polars as pl
 
     from oberbaum.config import get_results_dir
-    return get_results_dir, go, mo, pl, px
+    from oberbaum.evaluation import (
+        AblationVariant,
+        Outcome,
+        build_reference,
+        classify_predictions,
+        divergent_same_codes,
+        is_calibration_code,
+        predictions_for,
+        summarize_outcomes,
+    )
+    return (
+        AblationVariant,
+        Outcome,
+        build_reference,
+        classify_predictions,
+        divergent_same_codes,
+        get_results_dir,
+        go,
+        is_calibration_code,
+        mo,
+        pl,
+        predictions_for,
+        px,
+        summarize_outcomes,
+    )
 
 
 @app.cell
@@ -107,186 +131,244 @@ def _():
 
 
 @app.cell
-def _(pl, who_codes):
+def _(OMOP_NAMING_MAPPING, build_reference, pl, who_codes):
     df_omop = pl.read_csv(
         "data/mappings/omop_mappings_select_cr_concept_id_1_c1_vocabulary_id_c1_concept_cod_202507061258.csv",
         new_columns=["concept_id", "vocabulary_id", "concept_code", "concept_name", "relationship_id", "concept_id_2", "vocabulary_id_2", "concept_code_2", "concept_name_2"],
     )
-    df_omop = df_omop.with_columns(pl.col("concept_code").str.replace(".", "", literal=True))
-
-    _source_df = df_omop.filter(pl.col("vocabulary_id").is_in(["ICD10CM", "ICD10GM"]))
-    _target_df = df_omop.filter(pl.col("vocabulary_id").eq("ICD10"))
-
-    mapping_df = _source_df.join(
-        _target_df, on="concept_code_2", suffix="_icd10who"  # how = inner; merge on snomed code
-    )
-    mapping_df = mapping_df.filter(pl.col("concept_code_icd10who").is_in(who_codes))
-    mapping_df
-    return (mapping_df,)
+    who_code_set = set(who_codes)
+    reference_by_version = {
+        version: build_reference(df_omop, OMOP_NAMING_MAPPING[version], who_code_set)
+        for version in ["icd-10-gm", "icd-10-cm"]
+    }
+    reference_by_version
+    return reference_by_version, who_code_set
 
 
 @app.cell
-def _(mapping_df, who_codes):
-    # icd-10-who from SNOMED CT has 15470 codes vs 12506 from WHO files
-    len(who_codes), len(mapping_df["concept_code_icd10who"].unique())
+def _(pl, reference_by_version):
+    reference_codes_per_source_code = pl.concat(
+        reference.group_by("source_code").len().select(pl.lit(version).alias("version"), "len")
+        for version, reference in reference_by_version.items()
+    ).group_by("version", "len").len(name="source_codes").sort("version", "len")
+    reference_codes_per_source_code
     return
-
-
-@app.function
-def get_sensitivity(true_positive, false_negative):
-    """ Sensitivity = TP / (FN + TP)"""
-    try:
-        return true_positive/(false_negative + true_positive)
-    except ZeroDivisionError:
-        return None
-
-
-@app.function
-def get_specificity(true_negative, false_positive):
-    """Specificity = TN / (FP + TN)"""
-    try:
-        return true_negative/(false_positive + true_negative)
-    except ZeroDivisionError:
-        return None
-
-
-@app.function
-def get_f1_score(specificity, sensitivity):
-    """F1 Score = 2 * (Specificity * sensitivity) / (Specificity + sensitivity)"""
-    try:
-        return 2 * (specificity * sensitivity) / (specificity + sensitivity)
-    except TypeError:
-        return None
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(r"""## Validation""")
+    mo.md(
+        r"""
+    ## Validation
+
+    Each source code gets one outcome by comparing the predicted WHO code with the reference WHO codes:
+    **exact** (predicted code is a reference code), **broader** (predicted code is an ancestor of a reference code),
+    **incorrect**, **missed** (in the reference, no prediction), **unverifiable** (predicted, outside the reference)
+    and **unmapped**. Precision and recall use the codes covered by the reference; coverage uses all codes.
+    Strict metrics count broader as incorrect; hierarchy-aware metrics count it as correct.
+
+    Codes are split by 3-character category into a calibration half, used to pick the threshold,
+    and a test half, used to report the results.
+    """
+    )
     return
 
 
 @app.cell
 def _(df_matches, pl):
     def filter_matches_by(version, targeted_groups=None):
-        if targeted_groups:
-            return df_matches.filter(
-                pl.col("from_version").eq(version),
-                pl.col("to_version").eq("icd-10-who"),
-                pl.col("code_type").is_in(targeted_groups)
-            )
+        codes_only = ["3", "4", "5", "6", "7"]
         return df_matches.filter(
             pl.col("from_version").eq(version),
             pl.col("to_version").eq("icd-10-who"),
+            pl.col("code_type").is_in(targeted_groups or codes_only),
         )
     return (filter_matches_by,)
 
 
 @app.cell
-def _(OMOP_NAMING_MAPPING, mapping_df, pl):
-    def filter_omop_vocabulary_by(version):
-        return mapping_df.filter(
-            pl.col("vocabulary_id").eq(OMOP_NAMING_MAPPING[version]),
-            pl.col("vocabulary_id_icd10who").eq(OMOP_NAMING_MAPPING["icd-10-who"])
-        )
-    return (filter_omop_vocabulary_by,)
-
-
-@app.cell
-def _(filter_omop_vocabulary_by):
-    omop_gm = filter_omop_vocabulary_by("icd-10-gm")
-    return (omop_gm,)
-
-
-@app.cell
 def _(filter_matches_by):
     matches_gm = filter_matches_by("icd-10-gm")
-    return (matches_gm,)
-
-
-@app.cell
-def _(filter_omop_vocabulary_by):
-    omop_cm = filter_omop_vocabulary_by("icd-10-cm")
-    return (omop_cm,)
-
-
-@app.cell
-def _(filter_matches_by):
     matches_cm = filter_matches_by("icd-10-cm")
-    return (matches_cm,)
+    return matches_cm, matches_gm
 
 
 @app.cell
-def _(pl):
-    def calculate_metrics_by(version, matches, omop_mapping):
-        _results_df = {
-            "model": [],
-            "threshold": [],
-            "true_positive": [],
-            "true_negative": [],
-            "false_positive": [],
-            "false_negative": [],
-            "sensitivity": [],
-            "specificity": [],
-            "f1_score": [],
-        }
+def _(classify_predictions, is_calibration_code, pl, predictions_for, who_code_set):
+    def classify_run(run, variant, reference):
+        predictions = predictions_for(run, variant, who_code_set)
+        return classify_predictions(predictions, reference).with_columns(
+            is_calibration=pl.col("source_code").map_elements(is_calibration_code, return_dtype=pl.Boolean)
+        )
+    return (classify_run,)
 
 
-        for (_model, _threshold), _filtered in matches.group_by(["model", "threshold"]):
-            _results = {
-                "true_positive": 0,
-                "true_negative": 0,
-                "false_positive": 0,
-                "false_negative": 0,
-            }
+@app.cell
+def _(summarize_outcomes):
+    def summarize_splits(classified, labels):
+        rows = []
+        for split, is_calibration in [("calibration", True), ("test", False)]:
+            subset = classified.filter(is_calibration=is_calibration)
+            for hierarchy_aware in [True, False]:
+                summary = summarize_outcomes(subset, hierarchy_aware=hierarchy_aware)
+                rows.append({**labels, "split": split, "hierarchy_aware": hierarchy_aware, **summary})
+        return rows
+    return (summarize_splits,)
 
-            for _row in _filtered.iter_rows(named=True):
-                _found = omop_mapping.filter(
-                    pl.col("concept_code").eq(_row["from_icd_code"])
-                )
-                _not_found = _found.is_empty()
-                if _not_found:
-                    if _row["is_match"]:
-                        _results["false_positive"] += 1
-                    else:
-                        _results["true_negative"] += 1
-                else:  # found
-                    if _row["is_match"]:
-                        _results["true_positive"] += 1
-                    else:
-                        _results["false_negative"] += 1
-            _sensitivity = get_sensitivity(_results["true_positive"], _results["false_negative"])
-            _specificity = get_specificity(_results["true_negative"], _results["false_positive"])
-            _f1_score = get_f1_score(_specificity, _sensitivity)
-            _results_df["model"].append(_model)
-            _results_df["threshold"].append(_threshold)
-            _results_df["true_positive"].append(_results["true_positive"])
-            _results_df["true_negative"].append(_results["true_negative"])
-            _results_df["false_positive"].append(_results["false_positive"])
-            _results_df["false_negative"].append(_results["false_negative"])
-            _results_df["sensitivity"].append(_sensitivity)
-            _results_df["specificity"].append(_specificity)
-            _results_df["f1_score"].append(_f1_score)
 
-        return pl.DataFrame(_results_df)
+@app.cell
+def _(AblationVariant, classify_run, pl, summarize_splits):
+    def calculate_metrics_by(version, matches, reference):
+        rows = []
+        run_keys = ["model", "threshold", "max_uphill_levels"]
+        for (model, threshold, max_uphill_levels), run in matches.group_by(run_keys):
+            for variant in AblationVariant:
+                labels = {
+                    "version": version,
+                    "model": model,
+                    "threshold": threshold,
+                    "max_uphill_levels": max_uphill_levels,
+                    "variant": str(variant),
+                }
+                rows.extend(summarize_splits(classify_run(run, variant, reference), labels))
+        return pl.DataFrame(rows)
     return (calculate_metrics_by,)
 
 
 @app.cell
-def _(df_matches):
-    models = df_matches["model"].unique().sort()
-    models
-    return (models,)
+def _(calculate_metrics_by, matches_cm, matches_gm, pl, reference_by_version):
+    metrics_gm = calculate_metrics_by("icd-10-gm", matches_gm, reference_by_version["icd-10-gm"])
+    metrics_cm = calculate_metrics_by("icd-10-cm", matches_cm, reference_by_version["icd-10-cm"])
+    metrics_gm_3_and_4 = calculate_metrics_by(
+        "icd-10-gm", matches_gm.filter(pl.col("code_type").is_in(["3", "4"])), reference_by_version["icd-10-gm"]
+    )
+    metrics_cm_3_and_4 = calculate_metrics_by(
+        "icd-10-cm", matches_cm.filter(pl.col("code_type").is_in(["3", "4"])), reference_by_version["icd-10-cm"]
+    )
+    return metrics_cm, metrics_cm_3_and_4, metrics_gm, metrics_gm_3_and_4
+
+
+@app.cell
+def _(AblationVariant, pl):
+    def select_threshold_on_calibration(metrics_df):
+        """Pick, per model, uphill setting and variant, the threshold with the best
+        hierarchy-aware F1-score on the calibration half; report the test half.
+        Variants that ignore the embeddings report no threshold."""
+        group = ["version", "model", "max_uphill_levels", "variant"]
+        threshold_free_variants = [AblationVariant.CODE_ONLY, AblationVariant.CODE_AND_HIERARCHY]
+        best_on_calibration = (
+            metrics_df.filter(split="calibration", hierarchy_aware=True)
+            .sort("f1_score", "threshold", descending=[True, False])
+            .group_by(group, maintain_order=True)
+            .first()
+            .select(*group, "threshold")
+        )
+        uses_threshold = ~pl.col("variant").is_in(threshold_free_variants)
+        return (
+            metrics_df.filter(split="test")
+            .join(best_on_calibration, on=[*group, "threshold"])
+            .with_columns(threshold=pl.when(uses_threshold).then(pl.col("threshold")))
+        )
+    return (select_threshold_on_calibration,)
+
+
+@app.cell
+def _(metrics_cm, metrics_cm_3_and_4, metrics_gm, metrics_gm_3_and_4, pl, select_threshold_on_calibration):
+    test_results = pl.concat(
+        select_threshold_on_calibration(metrics).with_columns(pl.lit(codes).alias("codes"))
+        for metrics, codes in [
+            (metrics_gm, "all"),
+            (metrics_cm, "all"),
+            (metrics_gm_3_and_4, "3 and 4"),
+            (metrics_cm_3_and_4, "3 and 4"),
+        ]
+    )
+    test_results.write_csv("validation_test_results.csv")
+    test_results
+    return (test_results,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""### Ablation (test half, jina-embeddings-v3, threshold chosen on the calibration half)""")
+    return
+
+
+@app.cell
+def _(Outcome, pl, test_results):
+    ablation_table = test_results.filter(
+        pl.col("model").eq("jinaai/jina-embeddings-v3"),
+    ).select(
+        "version", "codes", "variant", "max_uphill_levels", "hierarchy_aware", "threshold",
+        *[str(outcome) for outcome in Outcome],
+        "precision", "precision_ci_low", "precision_ci_high",
+        "recall", "recall_ci_low", "recall_ci_high",
+        "f1_score", "coverage",
+    ).sort("version", "codes", "hierarchy_aware", "variant", "max_uphill_levels")
+    ablation_table.write_csv("ablation_test_results.csv")
+    ablation_table
+    return
+
+
+@app.cell
+def _(get_results_dir, pl):
+    nearest_files = f"{get_results_dir()}/nearest/*.csv"
+    nearest_matches = pl.read_csv(nearest_files)
+    nearest_matches
+    return (nearest_matches,)
+
+
+@app.cell
+def _(classify_predictions, is_calibration_code, nearest_matches, pl, reference_by_version, summarize_splits):
+    def nearest_metrics(version):
+        rows = []
+        for (model,), run in nearest_matches.filter(from_version=version).group_by(["model"]):
+            classified = classify_predictions(
+                run.select("source_code", "predicted_code"), reference_by_version[version]
+            ).with_columns(
+                is_calibration=pl.col("source_code").map_elements(is_calibration_code, return_dtype=pl.Boolean)
+            )
+            labels = {"version": version, "model": model, "variant": "embedding"}
+            rows.extend(summarize_splits(classified, labels))
+        return pl.DataFrame(rows)
+
+    embedding_only_results = pl.concat(nearest_metrics(version) for version in ["icd-10-gm", "icd-10-cm"])
+    embedding_only_results.filter(split="test").write_csv("embedding_only_test_results.csv")
+    embedding_only_results.filter(split="test")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""### Same code, different meaning (codes below the semantic threshold)""")
+    return
+
+
+@app.cell
+def _(divergent_same_codes, matches_cm, matches_gm, pl):
+    _chosen_run = [pl.col("model").eq("jinaai/jina-embeddings-v3"), pl.col("threshold").eq(0.5), pl.col("max_uphill_levels").eq(1)]
+    divergent_codes = pl.concat(
+        divergent_same_codes(matches.filter(*_chosen_run)).select(
+            "from_version", "from_icd_code", "from_title", "to_title", "title_score"
+        )
+        for matches in [matches_gm, matches_cm]
+    )
+    divergent_codes.write_csv("divergent_same_codes.csv")
+    divergent_codes
+    return
 
 
 @app.cell
 def _(models, px):
-    def plot_sens_spec_f1_score(metrics_df, version):
-        sorted = metrics_df.sort("threshold")
-        thresholds = sorted["threshold"].unique().to_list()
+    def plot_precision_recall_f1(metrics_df, version):
+        calibration = metrics_df.filter(
+            split="calibration", hierarchy_aware=True, variant="code+embedding+hierarchy", max_uphill_levels=1
+        ).sort("threshold")
+        thresholds = calibration["threshold"].unique().to_list()
         _fig_thresh = px.line(
-            sorted,
+            calibration,
             x='threshold',
-            y=['sensitivity', 'specificity', 'f1_score'],
+            y=['precision', 'recall', 'f1_score'],
             facet_col="model",
             width=1600,
             height=800,
@@ -302,47 +384,24 @@ def _(models, px):
             legend={"yanchor": "top", "y": 0.29, "xanchor": "right", "x": 0.89}
         )
         return _fig_thresh
-    return (plot_sens_spec_f1_score,)
+    return (plot_precision_recall_f1,)
 
 
 @app.cell
-def _(pl, who_count_per_code_len):
-    def comparison(version, matches, omop_mapping, threshold=0.5, model_name="jinaai/jina-embeddings-v3"):
-        _matches = matches.filter(
-            pl.col("threshold").eq(threshold),
-            pl.col("model").eq(model_name),
+def _(Outcome, pl, who_count_per_code_len):
+    def comparison(version, matches, classified):
+        """Validated matches (exact or broader) per code type, and how many came from uphill."""
+        _results = matches.select("from_icd_code", "code_type", "match_type").join(
+            classified.select(pl.col("source_code").alias("from_icd_code"), "outcome"),
+            on="from_icd_code",
+        ).with_columns(is_validated=pl.col("outcome").is_in([Outcome.EXACT, Outcome.BROADER]))
+        return _results.group_by("code_type").agg(
+            total_from_version=pl.len(),
+            correct_matches=pl.col("is_validated").sum(),
+            uphill=(pl.col("is_validated") & pl.col("match_type").eq("uphill_match")).sum(),
+        ).with_columns(
+            total_to_version=pl.col("code_type").replace_strict(who_count_per_code_len, default=0)
         )
-
-        _results_df = {
-            "code_type": [],
-            "correct_matches": [],
-            "total_to_version": [],  # who
-            "total_from_version": [],
-            "uphill": []
-        }
-
-        for code_type, _filtered in _matches.group_by("code_type"):
-            _correct_matches = 0
-            _uphill = 0
-
-            for _row in _filtered.iter_rows(named=True):
-                _found = omop_mapping.filter(
-                    pl.col("concept_code").eq(_row["from_icd_code"])
-                )
-                _found = not _found.is_empty()
-                if _found and _row["is_match"]:
-                    _correct_matches += 1
-                    if _row["match_type"] == "uphill_match":
-                        _uphill += 1
-
-            _total_who = who_count_per_code_len.get(code_type[0], 0)
-            _total_version = len(_filtered.filter(pl.col("from_version").eq(version)).unique())
-            _results_df["code_type"].append(code_type[0])
-            _results_df["total_from_version"].append(_total_version)
-            _results_df["total_to_version"].append(_total_who)
-            _results_df["correct_matches"].append(_correct_matches)
-            _results_df["uphill"].append(_uphill)
-        return pl.DataFrame(_results_df)
     return (comparison,)
 
 
@@ -353,33 +412,13 @@ def _(mo):
 
 
 @app.cell
-def _(comparison, matches_gm, omop_gm):
-    df_comparison_gm = comparison("icd-10-gm", matches_gm, omop_gm)
+def _(AblationVariant, classify_run, comparison, matches_gm, pl, reference_by_version):
+    _run = matches_gm.filter(
+        pl.col("model").eq("jinaai/jina-embeddings-v3"), pl.col("threshold").eq(0.5), pl.col("max_uphill_levels").eq(1)
+    )
+    df_comparison_gm = comparison("icd-10-gm", _run, classify_run(_run, AblationVariant.FULL, reference_by_version["icd-10-gm"]))
     df_comparison_gm
     return (df_comparison_gm,)
-
-
-@app.cell
-def _(code_type_order, px):
-    def plot_comparison(df_comparison, version):
-        _fig = px.bar(
-            df_comparison,
-            x="code_type",
-            y=["total_from_version", "total_to_version", "correct_matches"],
-            log_y=True,
-            barmode="group",
-            category_orders={'code_type': code_type_order}
-        )
-        _fig.update_layout(
-            plot_bgcolor='rgba(0,0,0,0)',
-            legend={"yanchor": "top", "y": 0.85, "xanchor": "right", "x": 0.25}
-        )
-        _fig.update_yaxes(zeroline=True, showgrid=True, gridwidth=1, gridcolor='lightgrey')
-        _fig.update_xaxes(zeroline=True, linewidth=1, linecolor='lightgrey')
-        _labels = {"total_from_version": version, "total_to_version": "icd-10-who", "correct_matches": "validated matches"}
-        _fig.for_each_trace(lambda t: t.update(name = _labels[t.name]))
-        return _fig
-    return
 
 
 @app.cell
@@ -452,83 +491,31 @@ def _(df_comparison_gm, plot_comparison_with_texture):
 
 
 @app.cell
-def _(calculate_metrics_by, matches_gm, omop_gm):
-    metrics_gm = calculate_metrics_by("icd-10-gm", matches_gm, omop_gm)
-    return (metrics_gm,)
-
-
-@app.cell
-def _(metrics_gm):
-    metrics_gm.head()
-    return
+def _(df_matches):
+    models = df_matches["model"].unique().sort()
+    models
+    return (models,)
 
 
 @app.cell
 def _(mo):
-    mo.md("""**Sensitivity, Specificity, and F1-score** by Thresholds and Models - icd-10-gm""")
+    mo.md("""**Precision, recall, and F1-score** by thresholds and models (calibration half)""")
     return
 
 
 @app.cell
-def _(metrics_gm, plot_sens_spec_f1_score):
-    _fig = plot_sens_spec_f1_score(metrics_gm, "icd-10-gm")
-    _fig.write_image("sensitivity_specificitity_f1_icd-10-gm.pdf")
+def _(metrics_gm, plot_precision_recall_f1):
+    _fig = plot_precision_recall_f1(metrics_gm, "icd-10-gm")
+    _fig.write_image("precision_recall_f1_icd-10-gm.pdf")
     _fig
     return
 
 
 @app.cell
-def _(calculate_metrics_by, matches_gm, omop_gm, pl):
-    _version = "icd-10-gm"
-    _matches_by_targeted_groups_gm = matches_gm.filter(pl.col("code_type").is_in(["3", "4"]))
-    metrics_gm_3_and_4 = calculate_metrics_by(_version, _matches_by_targeted_groups_gm, omop_gm)
-    metrics_gm_3_and_4
-    return
-
-
-@app.cell
-def _(metrics_cm_3_and_4, plot_sens_spec_f1_score):
-    _version = "icd-10-gm"
-
-    _fig = plot_sens_spec_f1_score(metrics_cm_3_and_4, _version)
-    _fig.write_image("sensitivity_specificitity_f1_icd-10-gm-3-and-4.pdf")
+def _(metrics_gm_3_and_4, plot_precision_recall_f1):
+    _fig = plot_precision_recall_f1(metrics_gm_3_and_4, "icd-10-gm")
+    _fig.write_image("precision_recall_f1_icd-10-gm-3-and-4.pdf")
     _fig
-    return
-
-
-@app.cell
-def _(pl):
-    def best_metrics_per_model_threshold(metrics_df):
-        return (
-            metrics_df.group_by(["model"])
-            .agg([
-                pl.col("threshold").filter(pl.col("sensitivity") == pl.col("sensitivity").max()).first().alias("best_threshold_sensitivity"),
-                pl.col("sensitivity").max().alias("best_sensitivity"),
-                pl.col("threshold").filter(pl.col("specificity") == pl.col("specificity").max()).first().alias("best_threshold_specificity"),
-                pl.col("specificity").max().alias("best_specificity"),
-                pl.col("threshold").filter(pl.col("f1_score") == pl.col("f1_score").max()).first().alias("best_threshold_f1"),
-                pl.col("f1_score").max().alias("best_f1_score")
-            ])
-        )
-    return (best_metrics_per_model_threshold,)
-
-
-@app.cell
-def _(pl):
-    def best_model_per_threshold(metrics_df):
-        return metrics_df.group_by(pl.col("threshold")).agg(pl.col("model").filter(pl.col("true_positive") == pl.col("true_positive").max()))
-    return (best_model_per_threshold,)
-
-
-@app.cell
-def _(best_metrics_per_model_threshold, metrics_gm):
-    best_metrics_per_model_threshold(metrics_gm)
-    return
-
-
-@app.cell
-def _(best_model_per_threshold, metrics_gm):
-    best_model_per_threshold(metrics_gm)
     return
 
 
@@ -539,88 +526,27 @@ def _(mo):
 
 
 @app.cell
-def _(calculate_metrics_by, matches_cm, omop_cm):
-    metrics_cm = calculate_metrics_by("icd-10-cm", matches_cm, omop_cm)
-    return (metrics_cm,)
-
-
-@app.cell
-def _(metrics_cm):
-    metrics_cm.head()
-    return
-
-
-@app.cell
-def _(best_metrics_per_model_threshold, metrics_cm):
-    best_metrics_per_model_threshold(metrics_cm)
-    return
-
-
-@app.cell
-def _(metrics_gm):
-    metrics_gm
-    return
-
-
-@app.cell
-def _(metrics_cm):
-    metrics_cm
-    return
-
-
-@app.cell
-def _(metrics_cm_3_and_4):
-    metrics_cm_3_and_4
-    return
-
-
-@app.cell
-def _(best_metrics_per_model_threshold, metrics_cm_3_and_4):
-    best_metrics_per_model_threshold(metrics_cm_3_and_4)
-    return
-
-
-@app.cell
-def _(best_model_per_threshold, metrics_cm_3_and_4):
-    best_model_per_threshold(metrics_cm_3_and_4)
-    return
-
-
-@app.cell
-def _(metrics_cm, plot_sens_spec_f1_score):
-    _fig = plot_sens_spec_f1_score(metrics_cm, "icd-10-cm")
-    _fig.write_image("sensitivity_specificitity_f1_icd-10-cm.pdf")
+def _(metrics_cm, plot_precision_recall_f1):
+    _fig = plot_precision_recall_f1(metrics_cm, "icd-10-cm")
+    _fig.write_image("precision_recall_f1_icd-10-cm.pdf")
     _fig
     return
 
 
 @app.cell
-def _(calculate_metrics_by, matches_cm, omop_cm, pl):
-    _version = "icd-10-cm"
-    _matches_by_targeted_groups_cm = matches_cm.filter(pl.col("code_type").is_in(["3", "4"]))
-    metrics_cm_3_and_4 = calculate_metrics_by(_version, _matches_by_targeted_groups_cm, omop_cm)
-    metrics_cm_3_and_4
-    return (metrics_cm_3_and_4,)
-
-
-@app.cell
-def _(metrics_cm_3_and_4, plot_sens_spec_f1_score):
-    _version = "icd-10-cm"
-    _fig = plot_sens_spec_f1_score(metrics_cm_3_and_4, _version)
-    _fig.write_image("sensitivity_specificitity_f1_icd-10-cm-3-and-4.pdf")
+def _(metrics_cm_3_and_4, plot_precision_recall_f1):
+    _fig = plot_precision_recall_f1(metrics_cm_3_and_4, "icd-10-cm")
+    _fig.write_image("precision_recall_f1_icd-10-cm-3-and-4.pdf")
     _fig
     return
 
 
 @app.cell
-def _(best_model_per_threshold, metrics_cm):
-    best_model_per_threshold(metrics_cm)
-    return
-
-
-@app.cell
-def _(comparison, matches_cm, omop_cm):
-    df_comparison_cm = comparison("icd-10-cm", matches_cm, omop_cm)
+def _(AblationVariant, classify_run, comparison, matches_cm, pl, reference_by_version):
+    _run = matches_cm.filter(
+        pl.col("model").eq("jinaai/jina-embeddings-v3"), pl.col("threshold").eq(0.5), pl.col("max_uphill_levels").eq(1)
+    )
+    df_comparison_cm = comparison("icd-10-cm", _run, classify_run(_run, AblationVariant.FULL, reference_by_version["icd-10-cm"]))
     df_comparison_cm
     return (df_comparison_cm,)
 
@@ -679,8 +605,8 @@ def _(mo):
 
 
 @app.cell
-def _(pl):
-    bra_matches = pl.read_csv("/home/gomes-ferreiraa/scratch/oberbaumbrucke/results-bra/*.csv").with_columns(
+def _(get_results_dir, pl):
+    bra_matches = pl.read_csv(f"{get_results_dir()}/results-bra/*.csv").with_columns(
         pl.col("from_icd_code").str.len_chars().alias("code_length")
     )
     bra_matches
@@ -717,7 +643,7 @@ def _(bra_codes, bra_matches, pl):
         ).select(pl.len())
         print(_model, _threshold, _filter_by_model_threshold.filter(pl.col("is_match").eq(True)).shape)
 
-        _value = get_sensitivity(_true_positive_neg, _false_positive_neg)
+        _value = _true_positive_neg / (_true_positive_neg + _false_positive_neg)
         npv["model"].append(_model)
         npv["threshold"].append(_threshold)
         npv["version"].append("cid-10-bra")

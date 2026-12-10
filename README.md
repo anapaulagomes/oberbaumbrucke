@@ -60,6 +60,17 @@ oberbaum graph nearest icd-10-cm results/nearest
 
 On Slurm, `sbatch bin/nearest.sh` runs it for every version and model and writes to `$RESULTS_DIR/nearest`.
 
+### Validation
+
+The notebook `notebooks/mappings_validation.py` compares the matches of ICD-10-GM and ICD-10-CM with a
+reference built from the OMOP vocabularies (Athena), where source and WHO codes meet through SNOMED CT.
+It reads the matches from `$RESULTS_DIR/artifacts`, the baseline from `$RESULTS_DIR/nearest` and the
+OMOP extraction from `data/mappings/`, and writes the test tables and figures:
+
+```bash
+uv run marimo edit notebooks/mappings_validation.py
+```
+
 ## Development
 
 First, install [uv](https://docs.astral.sh/uv/).
