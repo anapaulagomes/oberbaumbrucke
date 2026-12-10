@@ -88,6 +88,7 @@ def match(
     results_dir: str = None,
     chosen_model: str = None,
     threshold: float = 0.7,
+    max_uphill_levels: float = 1,
 ):
     console.print("[bold green]Loading graphs...[/bold green]")
     graph = get_graph(version, gml_filepath=version_gml_filepath)
@@ -101,13 +102,17 @@ def match(
             version = version.lower()
             other_version = other_version.lower()
             model_name = model.name.split("/")[-1]
-            default_output = f"{results_dir}/{version}___{other_version}__{model_name}_{threshold}.csv"
+            default_output = f"{results_dir}/{version}___{other_version}__{model_name}_{threshold}_uphill-{max_uphill_levels}.csv"
 
         console.print(
             f"[bold green]Using model: {model.name} with threshold: {threshold}[/bold green]"
         )
         matches_summary, matches = match_codes(
-            graph, other_graph, model.name, threshold=threshold
+            graph,
+            other_graph,
+            model.name,
+            threshold=threshold,
+            max_uphill_levels=max_uphill_levels,
         )
 
         output_to = output or default_output
@@ -161,6 +166,7 @@ def embeddings(
 
 def _match_all(**kwargs):
     threshold = kwargs.get("threshold", 0.7)
+    max_uphill_levels = kwargs["max_uphill_levels"]
     console.print("Fetching all models...")
     who_graph = get_graph("icd-10-who", gml_filepath="icd-10-who.gml")
     results_dir = get_results_dir(subfolder="artifacts")
@@ -170,10 +176,14 @@ def _match_all(**kwargs):
         )
         for graph in get_all_graphs():
             model_name = model.name.split("/")[-1]
-            output = f"{results_dir}/{graph.version_name}___{who_graph.version_name}__{model_name}_{threshold}.csv"
+            output = f"{results_dir}/{graph.version_name}___{who_graph.version_name}__{model_name}_{threshold}_uphill-{max_uphill_levels}.csv"
 
             matches_summary, matches = match_codes(
-                graph, who_graph, model.name, threshold=threshold
+                graph,
+                who_graph,
+                model.name,
+                threshold=threshold,
+                max_uphill_levels=max_uphill_levels,
             )
             export_matches(matches, output)
 
@@ -190,12 +200,14 @@ def run_experiments(
     graph_version_name: str = None,
     all_graphs: bool = False,
     threshold: float = 0.7,
+    max_uphill_levels: float = 1,
     only_codes: bool = False,
     method: str = "mcosi",
     chapter: int = None,
 ):
     kwargs = {
         "threshold": threshold,
+        "max_uphill_levels": max_uphill_levels,
         "only_codes": only_codes,
         "method": method,
         "chapter": chapter,

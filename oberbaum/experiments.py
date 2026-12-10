@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import networkx as nx
 import polars as pl
 from rich.progress import track
 
@@ -83,13 +84,40 @@ def from_slurm_logs_to_df(logs_dir):
     return pl.DataFrame(data)
 
 
-def match_codes(from_graph, to_graph, model_name, threshold=0.7):
+def find_validated_ancestor(
+    graph: nx.DiGraph,
+    code: str,
+    validated_matches: dict[str, dict],
+    max_levels: float,
+) -> tuple[int, dict] | None:
+    """Climb from the code's parent towards the root, up to max_levels steps,
+    and return the level and match of the first ancestor with a validated match.
+
+    The climb stops at the first block or chapter: only codes are valid targets."""
+    level = 1
+    parents = list(graph.predecessors(code))
+    while parents and level <= max_levels:
+        parent = parents[0]
+        if graph.nodes[parent].get("type") != "code":
+            return None
+        if parent in validated_matches:
+            return level, validated_matches[parent]
+        parents = list(graph.predecessors(parent))
+        level += 1
+    return None
+
+
+def match_codes(
+    from_graph, to_graph, model_name, threshold=0.7, *, max_uphill_levels: float
+):
     """
     Compare two graphs and find matches based on the code and description.
     :param threshold: threshold for semantic similarity.
     :param model_name: model object.
     :param from_graph: a graph in which we want to find matches.
     :param to_graph: a graph with the match options available.
+    :param max_uphill_levels: how many ancestors the uphill strategy may climb;
+        1 keeps the immediate parent only, math.inf climbs up to the root.
     :return:
     """
     model = get_model_object(model_name)
@@ -142,6 +170,7 @@ def match_codes(from_graph, to_graph, model_name, threshold=0.7):
                 "to_title": found_node.get("title"),
                 "model": model.name,
                 "threshold": threshold,
+                "max_uphill_levels": max_uphill_levels,
                 "created_at": str(datetime.now()),
                 "notes": notes,
             }
@@ -149,29 +178,27 @@ def match_codes(from_graph, to_graph, model_name, threshold=0.7):
         else:
             not_found_nodes.append(a_graph_node)
 
-    # attempt to match not found nodes using uphill mapping strategy
+    validated_matches = {
+        code: matched for code, matched in result.items() if matched["is_match"]
+    }
     uphill_results = {}
     for node_not_found in not_found_nodes:
-        match_stage = None
-        predecessors = from_graph._graph.predecessors(node_not_found)
-        for level, predecessor in enumerate(predecessors, start=1):
-            if result.get(predecessor):
-                match_stage = "uphill_match"
-                copied_result = result.get(predecessor).copy()
-                copied_result.update(
-                    {
-                        "from_icd_code": node_not_found,  # uphill match
-                        "is_match": True,
-                        "match_type": match_stage,
-                        "created_at": str(datetime.now()),
-                        "notes": "Uphill match found at level " + str(level),
-                    }
-                )
-                uphill_results[node_not_found] = (
-                    copied_result  # make sure that we don't have uphill chain
-                )
-                break
-        if not uphill_results.get(node_not_found):  # no uphill match found
+        ancestor_match = find_validated_ancestor(
+            from_graph._graph, node_not_found, validated_matches, max_uphill_levels
+        )
+        if ancestor_match:
+            level, ancestor_result = ancestor_match
+            match_stage = "uphill_match"
+            uphill_results[node_not_found] = {
+                **ancestor_result,
+                "from_icd_code": node_not_found,
+                "from_title": from_graph.get(node_not_found).get("title"),
+                "is_match": True,
+                "match_type": match_stage,
+                "created_at": str(datetime.now()),
+                "notes": f"Uphill match found at level {level}",
+            }
+        else:
             match_stage = "not_found"
             result[node_not_found] = {
                 "from_version": from_graph.version_name,
@@ -185,6 +212,7 @@ def match_codes(from_graph, to_graph, model_name, threshold=0.7):
                 "to_title": None,
                 "model": model.name,
                 "threshold": threshold,
+                "max_uphill_levels": max_uphill_levels,
                 "created_at": str(datetime.now()),
                 "notes": None,
             }
