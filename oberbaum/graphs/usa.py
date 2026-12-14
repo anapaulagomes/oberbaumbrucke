@@ -68,8 +68,6 @@ class ICD10CMGraph(ICDGraph):
             end = element.attrib.get("last")
             title = element.text.strip()
             chapter_code = element.getparent().getparent().find("./name").text
-            if start == end:
-                continue
             block_name = self.add_or_update_block(start, end, chapter_code, title)
             self.connect_chapter_block(chapter_code, block_name)
 
@@ -78,7 +76,7 @@ class ICD10CMGraph(ICDGraph):
             chapter = chapter_element.findtext("name")
 
             for block_element in chapter_element.findall("section"):
-                block = block_element.attrib.get("id")
+                block = self.block_name_from_section(block_element.attrib.get("id"))
 
                 three_char_category = None
                 for diag_element in block_element.findall("diag"):
@@ -114,6 +112,12 @@ class ICD10CMGraph(ICDGraph):
                     )
 
         del self._raw_data
+
+    def block_name_from_section(self, section_id):
+        """Sections with one category have ids like B10; their block is B10-B10."""
+        if "-" in section_id:
+            return section_id
+        return self.block_name(section_id, section_id)
 
     def _recursively_walk_codes(
         self,

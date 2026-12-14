@@ -16,8 +16,8 @@ class TestICD10CMGraph:
         codes = list(graph.get_codes())
 
         assert len(graph.chapters()) == 22
-        assert len(blocks) == 250
-        assert len(list(codes)) == 36024
+        assert len(blocks) == 288
+        assert len(list(codes)) == 36030
         assert "A00" not in blocks
         assert "A00" not in codes  # FIXME should be in categories
         assert "A15-A19" in blocks
@@ -35,7 +35,7 @@ class TestICD10CMGraph:
 
         expected_levels = {
             1: 22,
-            2: 250,
+            2: 288,
             3: 1917,
             4: 10070,
             5: 14483,
@@ -56,6 +56,23 @@ class TestICD10CMGraph:
 
         assert mock_write_gml.called is True
         assert exported_path == "icd-10-cm.gml"
+
+    def test_every_node_is_reachable_from_the_root(self, real_icd10_cm_file_dir):
+        graph = ICD10CMGraph(files_dir=real_icd10_cm_file_dir)
+        reachable = nx.descendants(graph._graph, graph._root_node) | {graph._root_node}
+
+        unreachable = set(graph._graph.nodes) - reachable
+
+        assert unreachable == set()
+
+    def test_a_single_category_section_becomes_a_block(self, real_icd10_cm_file_dir):
+        """B10 (Other human herpesviruses) is a section with one category; WHO names
+        such blocks after the range, as in B99-B99."""
+        graph = ICD10CMGraph(files_dir=real_icd10_cm_file_dir)
+
+        parents = list(graph._graph.predecessors("B10"))
+
+        assert parents == ["B10-B10"]
 
     def test_handle_loops(self, real_icd10_cm_file_dir):
         graph = ICD10CMGraph(files_dir=real_icd10_cm_file_dir)
@@ -117,7 +134,7 @@ class TestICD10CMGraph:
         blocks = graph.blocks()
         code = graph.get("A009")
 
-        assert len(blocks) == 250
+        assert len(blocks) == 288
         assert code["block"] == "A00-A09"
         assert "A00-A09" in blocks
 
