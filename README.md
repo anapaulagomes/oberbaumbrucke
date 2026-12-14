@@ -31,6 +31,10 @@ Finding the CM code corresponding to the GM code:
 oberbaum graph match icd-10-who icd-10-who.gml cid-10-bra cid-10-bra.gml --output "icd-10-who___cid-10-bra.csv"
 ```
 
+`--max-uphill-levels` sets how far the uphill strategy climbs for unmatched codes: `1` (default) uses the
+immediate parent only, `inf` climbs to the nearest ancestor with a validated match. It never climbs to a
+block or chapter.
+
 ### Subgraphs
 
 ```
@@ -85,7 +89,8 @@ the versions available against the WHO 2019 version. For this, you will need to 
 1. All versions graph files created upfront (use the command `oberbaum graph create`)
 2. Embeddings stored in the db
 
-It will run all thresholds from 0.3-0.9, with all [models available](oberbaum/models.py).
+It runs 14 tasks: every threshold from 0.3 to 0.9, each with `--max-uphill-levels 1` and `inf`,
+with all [models available](oberbaum/models.py).
 
 You can run all these steps with `bin/prepare_matches.sh` assuming data the version's file are in the `data/` directory.
 
