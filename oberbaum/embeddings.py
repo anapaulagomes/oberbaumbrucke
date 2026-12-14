@@ -121,32 +121,26 @@ def similar_icd_codes(
     return result
 
 
-def get_semantic_score_for_same_code(
-    from_version, to_version, icd_code, model, dimensions=1024
-):
-    con = get_connection()
-    result = con.execute(
-        f"""
-        SELECT
-        array_cosine_similarity(
-            embedding::float[{dimensions}], (
-            SELECT embedding
-            FROM icd_embeddings
-            WHERE model = $model AND version = $from_version AND icd_code = $icd_code)::float[{dimensions}]
-            ) AS similarity
-        FROM icd_embeddings WHERE model = $model AND version = $to_version AND icd_code = $icd_code
-        ORDER BY similarity DESC;
-        """,
-        {
-            "model": model,
-            "from_version": from_version,
-            "to_version": to_version,
-            "icd_code": icd_code,
-        },
-    ).fetchone()
-    if result:
-        return result[0]
-    return
+def same_code_scores(
+    from_version: str, to_version: str, model: str, db_name: str | None = None
+) -> dict[str, float]:
+    """Cosine similarity between the titles of each code present in both versions, keyed by code.
+
+    Reads each version once instead of querying the database per code. Computed in
+    float32, the type the embeddings are stored in, as DuckDB's array_cosine_similarity does."""
+    source = load_embeddings(from_version, model, db_name=db_name)
+    target = load_embeddings(to_version, model, db_name=db_name)
+    shared_codes = [code for code in source if code in target]
+    if not shared_codes:
+        return {}
+    source_matrix = np.stack([source[code] for code in shared_codes]).astype(np.float32)
+    target_matrix = np.stack([target[code] for code in shared_codes]).astype(np.float32)
+    dot_products = np.einsum("ij,ij->i", source_matrix, target_matrix)
+    norms = np.linalg.norm(source_matrix, axis=1) * np.linalg.norm(
+        target_matrix, axis=1
+    )
+    scores = dot_products / norms
+    return dict(zip(shared_codes, scores.tolist()))
 
 
 def encode_icd_descriptions(sentences, model):

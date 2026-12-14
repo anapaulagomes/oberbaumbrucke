@@ -7,7 +7,7 @@ import networkx as nx
 import polars as pl
 from rich.progress import track
 
-from oberbaum.embeddings import get_semantic_score_for_same_code
+from oberbaum.embeddings import same_code_scores
 from oberbaum.models import get_model_object
 
 
@@ -127,6 +127,9 @@ def match_codes(
         to_graph.version_name: f"Nodes: {len(to_graph._graph.nodes) - 1}",
     }
     not_found_nodes = []
+    scores = same_code_scores(
+        from_graph.version_name, to_graph.version_name, model.name
+    )
 
     for a_graph_node, a_graph_data in track(
         from_graph._graph.nodes(data=True), description="Comparing versions..."
@@ -142,13 +145,7 @@ def match_codes(
             # same as comparing the names
             match_stage = "match_code"
 
-            score = get_semantic_score_for_same_code(
-                from_graph.version_name,
-                to_graph.version_name,
-                a_graph_data["name"],
-                model.name,
-                model.dimensions,
-            )
+            score = scores.get(a_graph_data["name"])
             if score and score >= threshold:
                 match_stage = "match_code_and_description"
                 is_match = True
