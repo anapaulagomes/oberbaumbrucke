@@ -1,6 +1,7 @@
 import os
 
 import networkx as nx
+import polars as pl
 import typer
 from rich.console import Console
 from rich.tree import Tree
@@ -9,8 +10,10 @@ from oberbaum.config import get_results_dir
 from oberbaum.embeddings import (
     create_embeddings_table_if_not_exists,
     get_connection,
+    load_embeddings,
     store_embeddings,
 )
+from oberbaum.evaluation import nearest_codes_by_embedding
 from oberbaum.experiments import (
     export_matches,
     from_slurm_logs_to_df,
@@ -218,6 +221,38 @@ def run_experiments(
         "match_all": _match_all,
     }
     experiments_available.get(name)(**kwargs)
+
+
+@graph_app.command()
+def nearest(
+    version: str,
+    output_dir: str,
+    chosen_model: str = None,
+    target_version: str = "icd-10-who",
+    db_name: str = None,
+):
+    """Embedding-only baseline: map each code to the target code with the closest title.
+
+    Runs every model in MODELS unless --chosen-model names one."""
+    for model in MODELS:
+        if chosen_model not in (None, model.name):
+            continue
+        source = load_embeddings(version, model.name, db_name=db_name)
+        target = load_embeddings(target_version, model.name, db_name=db_name)
+        if not source or not target:
+            console.print(
+                f"[bold red]No embeddings stored for {version} or {target_version} with {model.name}[/bold red]"
+            )
+            raise typer.Exit(code=1)
+        nearest_codes = nearest_codes_by_embedding(source, target).with_columns(
+            from_version=pl.lit(version),
+            to_version=pl.lit(target_version),
+            model=pl.lit(model.name),
+        )
+        model_short_name = model.name.split("/")[-1]
+        output = f"{output_dir}/{version}___{target_version}__{model_short_name}.csv"
+        nearest_codes.write_csv(output)
+        console.print(f"[bold green]Nearest codes exported to {output}[/bold green]")
 
 
 @db_app.command("create")

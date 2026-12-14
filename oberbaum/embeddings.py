@@ -1,6 +1,7 @@
 import os
 
 import duckdb
+import numpy as np
 import polars as pl
 from dotenv import load_dotenv
 from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -80,6 +81,18 @@ def get_embedding(version, icd_code, model):
     if result:
         return result[0]
     return
+
+
+def load_embeddings(
+    version: str, model: str, db_name: str | None = None
+) -> dict[str, np.ndarray]:
+    """Load every stored title embedding of a version and model, keyed by ICD code."""
+    with get_connection(db_name=db_name) as con:
+        rows = con.execute(
+            "SELECT icd_code, embedding FROM icd_embeddings WHERE version = $version AND model = $model",
+            {"version": version, "model": model},
+        ).fetchall()
+    return {icd_code: np.array(embedding) for icd_code, embedding in rows}
 
 
 def similar_icd_codes(
