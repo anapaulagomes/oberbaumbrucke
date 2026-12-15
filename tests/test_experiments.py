@@ -59,10 +59,10 @@ cm_graph = StubGraph(
 
 
 def run_match(semantic_scores, max_uphill_levels=1):
-    def score_for(from_version, to_version, icd_code, model, dimensions):
-        return semantic_scores.get(icd_code)
+    def scores_for(from_version, to_version, model):
+        return semantic_scores
 
-    with patch("oberbaum.experiments.get_semantic_score_for_same_code", score_for):
+    with patch("oberbaum.experiments.same_code_scores", scores_for):
         _, matches = match_codes(
             cm_graph,
             who_graph,
