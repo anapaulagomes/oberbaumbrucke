@@ -133,7 +133,8 @@ def _():
 @app.cell
 def _(OMOP_NAMING_MAPPING, build_reference, pl, who_codes):
     df_omop = pl.read_csv(
-        "data/mappings/omop_mappings_select_cr_concept_id_1_c1_vocabulary_id_c1_concept_cod_202507061258.csv",
+        "data/mappings/omop_maps_to_athena_v20260829.csv",
+        infer_schema=False,
         new_columns=["concept_id", "vocabulary_id", "concept_code", "concept_name", "relationship_id", "concept_id_2", "vocabulary_id_2", "concept_code_2", "concept_name_2"],
     )
     who_code_set = set(who_codes)
